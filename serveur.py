@@ -59,6 +59,9 @@ annonces = {}  # empreinte → (image, variante hors ligne) annoncées dans etat
 verrou = threading.Lock()
 
 
+DEMARRAGE = time.time()
+
+
 def note(texte):
     print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S} {texte}", file=sys.stderr, flush=True)
 
@@ -76,6 +79,12 @@ def generer(sortie):
         return
     if p.returncode != 0 or err.strip():
         note(f"dashboard.py ({p.returncode}) : {err.strip()[-500:]}")
+    # Python mis à jour par brew pendant que le serveur tourne : le nouvel interpréteur, lancé par l'ancien
+    # (supprimé), n'a plus le droit de lire le disque DATA (01/01/2026, Kindle hors ligne de 10 h 55 à 14 h 18).
+    # Un redémarrage par launchd (KeepAlive) suffit ; au plus une fois toutes les 10 min pour ne pas boucler.
+    if "Operation not permitted" in err and time.time() - DEMARRAGE > 600:
+        note("dashboard.py refusé par macOS (Python mis à jour ?) : serveur arrêté pour que launchd le relance")
+        os._exit(1)
 
 
 def entretien(sortie):
