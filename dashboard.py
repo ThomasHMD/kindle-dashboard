@@ -1549,7 +1549,8 @@ def stations(maintenant, sortie):
             depuis = maintenant - dt.timedelta(minutes=1)
         else:
             departs, source, depuis = prevus, "prévu", maintenant + dt.timedelta(seconds=30)
-        depuis += dt.timedelta(minutes=st.get("marche") or 0)  # un départ qu'on ne peut plus attraper ne sert à rien
+        if st.get("marche"):  # un départ qu'on ne peut plus attraper ne sert à rien (30 s : l'arrondi de l'affichage)
+            depuis = maintenant + dt.timedelta(minutes=st["marche"], seconds=-30)
         a, r = jours[0][i]["aller"], jours[0][i]["retour"]
         vers = jours[0][i].get("vers") or {}
         # Direction : celle du temps réel pour le tram, sinon le terminus le plus fréquent des horaires prévus.
