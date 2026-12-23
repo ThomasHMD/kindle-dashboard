@@ -29,23 +29,23 @@ The screens land in `demo/`: `apercu-<screen>.png` (landscape, for the eye) and 
 | Screen | What it shows | Source | Needs |
 |---|---|---|---|
 | Weather | now, feels-like, wind, rain, the day in 2-hour steps, 7 days, sunrise and sunset, moon phase | [Open-Meteo](https://open-meteo.com/) | nothing |
-| Air quality | European index and its level, advice, main pollutant, 24-hour index, particles, nitrogen dioxide and ozone explained on screen, best time to air the house, pollen in season | [Open-Meteo](https://open-meteo.com/en/docs/air-quality-api) | nothing |
-| Calendar | today's and tomorrow's appointments, past ones removed | Google Calendar, read-only | an OAuth client, `autoriser.py` |
+| Air quality | European index and its level, advice, main pollutant, index for the next 24 hours, particles, nitrogen dioxide and ozone explained on screen, best time to air the house, pollen in season | [Open-Meteo](https://open-meteo.com/en/docs/air-quality-api) | nothing |
+| Calendar | all of today's and tomorrow's appointments, past ones removed, the next ones in large type; if some don't fit, a line says how many | Google Calendar, read-only | an OAuth client, `autoriser.py` |
 | Mail | unread mails that Gmail marks "Important", screen skipped if there are none | Gmail, read-only | same |
-| Subscribers | subscribers per network, daily gain over 30 days | an [n8n](https://n8n.io/) table filled every day by a workflow | `N8N_API_KEY`, optional |
-| My activity | latest long YouTube video and latest reel with their views; sales and new sign-ups of the day, over 7 days and for the month | YouTube, Instagram API, a Notion database, Brevo | the keys for each source, optional, see `activite` |
-| My stops | next 3 departures, direction, first and last departure of the day, first and last return | ilévia (Lille): real time and GTFS | nothing |
+| Subscribers | subscribers per network, daily gain over 30 days (30-day total for YouTube, whose API rounds) | an [n8n](https://n8n.io/) table filled every day by a workflow | `N8N_API_KEY`, optional |
+| My activity | latest long YouTube video and latest reel with their views, compared with my usual ones (the video at the same age); sales and new sign-ups of the day, over 7 days and for the month | YouTube, Instagram API, a Notion database, Brevo | the keys for each source, optional, see `activite` |
+| My stops | next 3 departures I can still catch on foot and when to leave, direction, first and last departure of the day, first and last return | ilévia (Lille): real time and GTFS | nothing |
 | Daylight | next photo moment (this morning, this evening or tomorrow morning) and its verdict (clear, promising, average, blocked, rain), blue and golden hours, compass of the sun's path, share of sky covered per cloud layer during the golden hour, each layer explained on screen | local calculation (NOAA formulas) and Open-Meteo | nothing |
 | Drawing of the day | a concept, a 10 to 30 minute prompt, an old public-domain drawing | [`consignes-dessin.json`](consignes-dessin.json), [Cleveland Museum of Art](https://openaccess-api.clevelandart.org/) (CC0) | nothing (Notion, optional) |
-| Book to read | a book from my library that I haven't read yet, dithered cover | a Notion database | `NOTION_TOKEN`, optional |
+| Book to read | a book from my library that I haven't read yet, dithered cover, summary or themes | a Notion database | `NOTION_TOKEN`, optional |
 | Word of the day | word, pronunciation, definitions, example, etymology | [Wiktionary](https://fr.wiktionary.org/) (French) | nothing |
 | Quote | in the morning Wikiquote's quote of the day if there is one, otherwise one from the bank | [`citations.json`](citations.json) | nothing |
 | Planes | the planes flying around my home: where they come from, where they go, airline, altitude, speed, radar seen from above, next 4 flights; a route inconsistent with the position is discarded | [adsb.lol](https://www.adsb.lol/), [adsbdb](https://www.adsbdb.com/) | nothing |
 | Odd article | an article from Wikipedia's "Unusual articles" page, its blurb, its summary and its image | [`insolites.json`](insolites.json), Wikipedia API | nothing |
-| End of day | from 5 pm: tomorrow's weather, first appointment, bins to put out | Open-Meteo, Google Calendar | same as Calendar |
-| Tomorrow | at night, tomorrow's appointments | Google Calendar | same as Calendar |
+| End of day | from 5 pm: tomorrow's weather, first appointment in large type and the others below, bins to put out | Open-Meteo, Google Calendar | same as Calendar |
+| Tomorrow | at night, the appointments of the coming day | Google Calendar | same as Calendar |
 
-The top banner carries the date, one box per screen (filled for the one displayed), the number of important mails, and the evening before collection a reminder for the bins. A screen with no setting (no stop, no Notion database) drops out of the rotation and the buttons. A source that is down shows a message in its block: the screen is always produced.
+The top banner carries the date, the time in large type, the number of important mails, and the evening before collection a reminder for the bins. A text that is too long shrinks to fit instead of being cut. A screen with no setting (no stop, no Notion database) drops out of the rotation and the buttons. A source that is down shows a message in its block: the screen is always produced.
 
 ## Mac side
 
@@ -123,8 +123,8 @@ I keep it on my desk all day: so I don't see the same ones again in the afternoo
 | `poubelles` | `{day: text}` of the reminder in the banner, the evening before (0 = reminder on Monday) |
 | `notion` | `concepts` and `bibliotheque`: Notion data source identifiers; `jeton_bibliotheque`: name of the token variable |
 | `abonnes` | address of the n8n table (`/api/v1/data-tables/<id>/rows`) |
-| `activite` | My activity screen: `chaine` (YouTube channel identifier, `UC…`), `instagram` (professional account identifier), `ventes` (Notion data source with `Date`, `Prix final`, `Remboursement`), `listes` (Brevo list identifiers). Each empty block shows a dash; if all are empty, the screen leaves the cycle |
-| `stations` | one entry per column: `nom`, `mode` (label), `parent` (stop_id of the station in the GTFS), `ligne` (route_id), `sens` (direction_id), `direct` ([station_name, line_direction] of the real time, tram only), `vers` (where this direction goes, in plain words) |
+| `activite` | My activity screen: `chaine` (YouTube channel identifier, `UC…`), `instagram` (professional account identifier), `ventes` (Notion data source with `Date`, `Prix final`, `Remboursement`), `listes` (Brevo list identifiers), `youtube_oauth` (optional, to compare a video with the previous ones at the same age through YouTube Analytics: `client_id`, and the names of the `.env` variables holding the client secret, `secret`, and the refresh token, `jeton`). Each empty block shows a dash; if all are empty, the screen leaves the cycle |
+| `stations` | one entry per column: `nom`, `mode` (label), `parent` (stop_id of the station in the GTFS), `ligne` (route_id), `sens` (direction_id), `direct` ([station_name, line_direction] of the real time, tram only), `vers` (where this direction goes, in plain words), `marche` (optional, minutes on foot: departures you can't catch any more are skipped, and the screen says when to leave) |
 | `stations_creneaux` | fixed slots of the Stops screen: `jour` (0 = Monday), `de`, `a`, `texte` |
 | `ecrans_retires` | screens to never display |
 | `google_client` | names of the two OAuth client variables, if they are not `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` |

@@ -35,7 +35,9 @@ import math
 import os
 import random
 import re
+import statistics
 import sys
+import textwrap
 import time
 import urllib.error
 import urllib.parse
@@ -133,7 +135,8 @@ ILEVIA_DIRECT = "https://data.lillemetropole.fr/geoserver/ogc/features/v1/collec
 ILEVIA_GTFS = "https://media.ilevia.fr/opendata/gtfs.zip"
 # Stations du réseau ilévia (Lille). parent : stop_id de la station dans le GTFS ; ligne : route_id ; sens :
 # direction_id voulue ; direct : [nom_station, sens_ligne] du temps réel ilévia (le métro n'y est pas) ; vers : où
-# va ce sens, en clair (« LILLE »).
+# va ce sens, en clair (« LILLE ») ; marche (facultatif) : minutes à pied depuis la maison, l'écran saute alors les
+# départs qu'on ne peut plus attraper et dit quand partir.
 STATIONS = CONFIG.get("stations", [])
 # Écran Activité : {"chaine": id YouTube, "instagram": id du compte, "ventes": data source Notion, "listes": [ids Brevo]}
 ACTIVITE = CONFIG.get("activite", {})
@@ -326,7 +329,11 @@ def icone(nom, taille, age_lune=7.0):
             f'xmlns="http://www.w3.org/2000/svg">{"".join(rects)}</svg>')
 
 
-def nom_icone(code, jour):
+def nom_icone(code, jour, risque=100):
+    """L'icône d'un code météo. Le code d'un créneau garde la pire heure prévue : sous 20 % de risque, une pluie ou
+    une neige s'affiche en nuage (« pluie » à 7 %, 01/01/2026)."""
+    if risque < 20 and (51 <= code <= 77 or 80 <= code <= 86):
+        code = 3
     if code == 0:
         return "soleil" if jour else "lune"
     if code in (1, 2):
@@ -363,7 +370,7 @@ def meteo(maintenant):
             if ecart >= 0 and ecart % pas == 0 and len(out) < nombre:
                 out.append({"h": f"{int(t[11:13])}H", "t": round(h["temperature_2m"][i]),
                             "p": h["precipitation_probability"][i] or 0,
-                            "icone": nom_icone(h["weather_code"][i], h["is_day"][i])})
+                            "icone": nom_icone(h["weather_code"][i], h["is_day"][i], h["precipitation_probability"][i] or 0)})
         return out
     return {"temp": round(c["temperature_2m"]), "ressenti": round(c["apparent_temperature"]),
             "libelle": WMO.get(c["weather_code"], "?"), "icone": nom_icone(c["weather_code"], c["is_day"]),
@@ -371,9 +378,9 @@ def meteo(maintenant):
             "vent": round(c["wind_speed_10m"]), "rose": rose, "pluie": j["precipitation_probability_max"][0] or 0,
             "lever": j["sunrise"][0][-5:], "coucher": j["sunset"][0][-5:], "creneaux": creneaux(3, 4),
             "heures": creneaux(2, 6),
-            "demain": {"icone": nom_icone(j["weather_code"][1], 1), "min": round(j["temperature_2m_min"][1]),
+            "demain": {"icone": nom_icone(j["weather_code"][1], 1, j["precipitation_probability_max"][1] or 0), "min": round(j["temperature_2m_min"][1]),
                        "max": round(j["temperature_2m_max"][1])},
-            "jours": [{"date": j["time"][n], "icone": nom_icone(j["weather_code"][n], 1),
+            "jours": [{"date": j["time"][n], "icone": nom_icone(j["weather_code"][n], 1, j["precipitation_probability_max"][n] or 0),
                        "min": round(j["temperature_2m_min"][n]), "max": round(j["temperature_2m_max"][n]),
                        "pluie": j["precipitation_probability_max"][n] or 0} for n in range(len(j["time"]))]}
 
@@ -389,7 +396,7 @@ def jeton_google(nom_jeton):
 
 def latin(t):
     """Garde ce que les polices pixel savent dessiner : latin et ponctuation typographique (pas de « 回复 »)."""
-    t = "".join(ch for ch in t if ord(ch) < 0x250 or ch in "–—‘’“”„…•€«» ")
+    t = "".join(ch for ch in t if (ord(ch) < 0x250 and ch not in "®©") or ch in "–—‘’“”„…•€«» ")
     return re.sub(r"\s+", " ", t).strip(" :")
 
 
@@ -420,7 +427,7 @@ def courrier(maintenant):
 def agenda(maintenant, sortie):
     jeton = jeton_google("GOOGLE_KINDLE_REFRESH_TOKEN")
     debut = maintenant.replace(hour=0, minute=0, second=0, microsecond=0)
-    fin = debut + dt.timedelta(days=2)
+    fin = debut + dt.timedelta(days=3)  # le surlendemain aussi : une relève d'avant minuit reste bonne après
     evenements = []
     if jeton:
         h = {"Authorization": "Bearer " + jeton}
@@ -433,7 +440,7 @@ def agenda(maintenant, sortie):
         evenements = json.loads((sortie / "agenda-maquette.json").read_text(encoding="utf-8"))
     else:
         return {"erreur": "Agenda : autorisation à donner"}
-    jours = [[], []]  # liste, pas dict : le cache JSON changerait les clés 0 et 1 en texte
+    jours = [[], [], []]  # liste, pas dict : le cache JSON changerait les clés 0 et 1 en texte
     for e in evenements:
         if e.get("status") == "cancelled":
             continue
@@ -445,21 +452,32 @@ def agenda(maintenant, sortie):
             d0 = dt.datetime.fromisoformat(s["date"]).replace(tzinfo=PARIS)
             d1 = dt.datetime.fromisoformat(f["date"]).replace(tzinfo=PARIS)
             heure = "JOUR"
-        for n in (0, 1):
+        for n in (0, 1, 2):
             jour = debut + dt.timedelta(days=n)
             if d0 < jour + dt.timedelta(days=1) and d1 > jour:
                 jours[n].append({"heure": heure if d0 >= jour else "suite", "cle": d0.isoformat(),
                                  "titre": latin(e.get("summary", "")) or "(sans titre)",
-                                 "lieu": latin((e.get("location") or "").split(",")[0]), "passe": d1 <= maintenant,
+                                 "lieu": latin((e.get("location") or "").split(",")[0]), "fin": d1.isoformat(),
                                  "agenda": e.get("_agenda", "")})
-    for n in (0, 1):
+    for n in (0, 1, 2):
         vus, propres = set(), []
         for x in sorted(jours[n], key=lambda x: (x["heure"] not in ("JOUR", "suite"), x["cle"])):
             if (x["titre"], x["cle"]) not in vus:  # même événement visible dans deux agendas
                 vus.add((x["titre"], x["cle"]))
                 propres.append(x)
         jours[n] = propres
-    return {"jours": jours}
+    return {"date": f"{debut:%Y-%m-%d}", "jours": jours}
+
+
+def rdv_du_jour(a, jour):
+    """Les rendez-vous d'une date, cherchés d'après la date de la relève : le cache peut dater d'avant minuit."""
+    rang = (jour - dt.date.fromisoformat(a["date"])).days
+    return a["jours"][rang] if 0 <= rang < len(a["jours"]) else []
+
+
+def journee_a_venir(maintenant):
+    """La journée que montre l'écran Demain : le lendemain, mais le jour même entre minuit et la fin de la nuit."""
+    return maintenant.date() + dt.timedelta(days=0 if f"{maintenant:%H:%M}" < PLAYLIST["nuit"][1] else 1)
 
 
 def reseaux(maintenant):
@@ -503,35 +521,93 @@ def duree_secondes(iso):
     return sum(int(x or 0) * k for x, k in zip(m.groups(), (3600, 60, 1))) if m else 0
 
 
-def derniere_video(maintenant):
-    """La dernière vidéo longue de la chaîne (3 min ou plus : les reels republiés sur YouTube ne comptent pas)."""
-    if not ACTIVITE.get("chaine"):
-        return {"erreur": "non réglé"}
+def videos_longues():
+    """Les dernières vidéos longues de la chaîne, la plus récente d'abord (3 min ou plus : les reels republiés sur
+    YouTube ne comptent pas)."""
     yt = "https://www.googleapis.com/youtube/v3/"
     cle = lire_env("GOOGLE_API_KEY")
-    q = urllib.parse.urlencode({"part": "contentDetails", "playlistId": "UU" + ACTIVITE["chaine"][2:], "maxResults": 15, "key": cle})
+    q = urllib.parse.urlencode({"part": "contentDetails", "playlistId": "UU" + ACTIVITE["chaine"][2:], "maxResults": 50, "key": cle})
     ids = [x["contentDetails"]["videoId"] for x in appel(f"{yt}playlistItems?{q}")["items"]]
     q = urllib.parse.urlencode({"part": "statistics,snippet,contentDetails", "id": ",".join(ids), "key": cle})
     longues = [v for v in appel(f"{yt}videos?{q}")["items"] if duree_secondes(v["contentDetails"]["duration"]) >= 180]
-    v = max(longues, key=lambda x: x["snippet"]["publishedAt"])
+    return sorted(longues, key=lambda x: x["snippet"]["publishedAt"], reverse=True)
+
+
+def habitude_video(maintenant):
+    """Vues cumulées jour après jour des 10 vidéos longues d'avant la dernière (YouTube Analytics) : de quoi dire si la
+    dernière fait mieux ou moins bien qu'elles au même âge. Réglage activite.youtube_oauth."""
+    o = ACTIVITE.get("youtube_oauth")
+    if not o:
+        return {"erreur": "non réglé"}
+    d = urllib.parse.urlencode({"client_id": o["client_id"], "client_secret": lire_env(o["secret"]),
+                                "refresh_token": lire_env(o["jeton"]), "grant_type": "refresh_token"}).encode()
+    entete_google = {"Authorization": "Bearer " + appel("https://oauth2.googleapis.com/token", donnees=d)["access_token"]}
+    cumuls = []
+    for v in videos_longues()[1:11]:
+        debut = dt.date.fromisoformat(v["snippet"]["publishedAt"][:10])
+        q = urllib.parse.urlencode({"ids": "channel==MINE", "startDate": f"{debut}", "endDate": f"{debut + dt.timedelta(days=60)}",
+                                    "metrics": "views", "dimensions": "day", "filters": f"video=={v['id']}", "sort": "day"})
+        vues = {j: n for j, n in appel(f"https://youtubeanalytics.googleapis.com/v2/reports?{q}", entete_google).get("rows", [])}
+        if vues:
+            jours = (dt.date.fromisoformat(max(vues)) - debut).days + 1
+            somme, courbe = 0, []
+            for n in range(jours):
+                somme += vues.get(f"{debut + dt.timedelta(days=n)}", 0)
+                courbe.append(somme)
+            sortie_a = dt.datetime.fromisoformat(v["snippet"]["publishedAt"]).astimezone(ZoneInfo("America/Los_Angeles"))
+            cumuls.append([(sortie_a.hour * 60 + sortie_a.minute) / 1440, courbe])  # les jours de YouTube sont ceux de Californie
+    return {"cumuls": cumuls}
+
+
+def derniere_video(maintenant):
+    """La dernière vidéo longue de la chaîne et ses vues."""
+    if not ACTIVITE.get("chaine"):
+        return {"erreur": "non réglé"}
+    v = videos_longues()[0]
     s = v["statistics"]
-    return {"titre": latin(v["snippet"]["title"]), "date": v["snippet"]["publishedAt"][:10], "vues": int(s.get("viewCount", 0)),
+    return {"titre": latin(v["snippet"]["title"]), "date": v["snippet"]["publishedAt"][:10],
+            "publie": v["snippet"]["publishedAt"], "vues": int(s.get("viewCount", 0)),
             "likes": int(s["likeCount"]) if "likeCount" in s else None, "commentaires": int(s.get("commentCount", 0))}
 
 
+def sujet_du_reel(legende):
+    """La première ligne de la légende qui parle du reel : ni « Commentez « Cahun » et je vous envoie… », ni lieu, ni
+    mots-dièse."""
+    lignes_ = [latin(x).strip() for x in (legende or "").splitlines()]
+    appel_ = r"(?:commente[zr]?|abonne[zr]?|abonnez-vous|enregistre[zr]?|partage[zr]?|lien en bio|#|@)"
+    return next((x for x in lignes_ if x and not re.match(appel_, x, re.I)), "")
+
+
+def reels():
+    """Les derniers reels Instagram, le plus récent d'abord (API Graph, jeton Meta)."""
+    q = urllib.parse.urlencode({"fields": "media_product_type,timestamp,caption,like_count,comments_count", "limit": 25,
+                                "access_token": lire_env("META_SYSTEM_USER_TOKEN")})
+    return [x for x in appel(f"https://graph.facebook.com/v23.0/{ACTIVITE['instagram']}/media?{q}")["data"]
+            if x.get("media_product_type") == "REELS"]
+
+
+def vues_reel(r):
+    q = urllib.parse.urlencode({"metric": "views", "access_token": lire_env("META_SYSTEM_USER_TOKEN")})
+    return appel(f"https://graph.facebook.com/v23.0/{r['id']}/insights?{q}")["data"][0]["values"][0]["value"]
+
+
 def dernier_reel(maintenant):
-    """Le dernier reel Instagram et ses vues (API Graph, jeton Meta)."""
+    """Le dernier reel Instagram et ses vues."""
     if not ACTIVITE.get("instagram"):
         return {"erreur": "non réglé"}
-    graph = "https://graph.facebook.com/v23.0/"
-    jeton = lire_env("META_SYSTEM_USER_TOKEN")
-    q = urllib.parse.urlencode({"fields": "media_product_type,timestamp,caption,like_count,comments_count", "limit": 25, "access_token": jeton})
-    r = next(x for x in appel(f"{graph}{ACTIVITE['instagram']}/media?{q}")["data"] if x.get("media_product_type") == "REELS")
-    q = urllib.parse.urlencode({"metric": "views", "access_token": jeton})
-    vues = appel(f"{graph}{r['id']}/insights?{q}")["data"][0]["values"][0]["value"]
-    lignes = [latin(x).strip() for x in (r.get("caption") or "").splitlines()]
-    return {"titre": next((x for x in lignes if x), "(sans légende)"), "date": r["timestamp"][:10], "vues": vues,
-            "likes": r.get("like_count", 0), "commentaires": r.get("comments_count", 0)}
+    r = reels()[0]
+    return {"titre": sujet_du_reel(r.get("caption")) or "(sans légende)", "date": r["timestamp"][:10], "publie": r["timestamp"],
+            "vues": vues_reel(r), "likes": r.get("like_count", 0), "commentaires": r.get("comments_count", 0)}
+
+
+def habitude_reel(maintenant):
+    """Médiane des vues des 10 reels de plus d'une semaine : Instagram ne donne que le total du jour, pas l'historique,
+    donc la comparaison se fait avec des reels arrivés au bout de leur course."""
+    if not ACTIVITE.get("instagram"):
+        return {"erreur": "non réglé"}
+    limite = f"{maintenant - dt.timedelta(days=7):%Y-%m-%d}"
+    anciens = [r for r in reels() if r["timestamp"][:10] <= limite][:10]
+    return {"vues": statistics.median(vues_reel(r) for r in anciens)} if len(anciens) >= 5 else {"erreur": "trop peu de reels"}
 
 
 def periodes(maintenant):
@@ -733,7 +809,7 @@ def colonne_meteo(maintenant, m, age):
             f'<div class="demain"><span class="tag">DEMAIN</span>{icone(dm["icone"], 32, age)}'
             f'<span class="v50">{dm["min"]}°/{dm["max"]}°</span></div>'
             f'<div class="ephem s16"><span>{icone("soleil", 16)}{m["lever"]} › {m["coucher"]}</span>'
-            f'<span>{icone("lune", 16, age)}J{maintenant.timetuple().tm_yday}</span></div></aside>')
+            f'<span>{icone("lune", 16, age)}</span></div></aside>')
 
 
 def entete(titre, extra=""):
@@ -743,31 +819,81 @@ def entete(titre, extra=""):
 def rdv(x, grand):
     lieu = f'<span class="lieu coupe">{esc(x["lieu"])}</span>' if x["lieu"] and grand else ""
     return (f'<div class="rdv {"grand" if grand else "petit"}"><span>{esc(x["heure"])}</span>'
-            f'<span class="coupe">{esc(x["titre"])}</span>{lieu}</div>')
+            f'<span class="quoi">{esc(x["titre"])}</span>{lieu}</div>')
+
+
+def lignes(texte, largeur, maxi):
+    """Lignes qu'occupera un titre en VT323 (chasse fixe) dans une colonne de `largeur` caractères."""
+    return min(maxi, len(textwrap.wrap(texte, largeur)) or 1)
+
+
+def separer(liste):
+    """(rendez-vous à heure fixe, ligne des événements qui durent toute la journée ou se poursuivent)."""
+    fixes = [x for x in liste if x["heure"] not in ("JOUR", "suite")]
+    longs = [x["titre"] for h in ("JOUR", "suite") for x in liste if x["heure"] == h]  # d'abord ce qui commence ce jour-là
+    return fixes, {"heure": "JOUR", "titre": " · ".join(longs), "lieu": ""} if longs else None
+
+
+def bloc_rdv(liste, hauteur, grands=9, colonne=448):
+    """(html, hauteur prise) : tous les rendez-vous qui tiennent dans `hauteur` px, les premiers en grand. S'il en
+    reste, une ligne dit combien : aucun rendez-vous ne disparaît sans le dire. Les événements de toute la journée
+    passent après, en petit : ils n'ont pas à prendre la place d'un rendez-vous."""
+    fixes, long = separer(liste)
+    if long and not fixes:
+        fixes, long = [long], None
+    petit = lambda x: 28 * lignes(x["titre"], (colonne - 68) // 10, 3)  # noqa: E731
+    grand = lambda x: 50 * lignes(x["titre"], (colonne - 124) // 20, 3) + (26 if x["lieu"] else 0)  # noqa: E731
+    bas = petit(long) if long else 0
+    libre, montres = hauteur - bas, list(fixes)
+    while montres and sum(map(petit, montres)) + (28 if len(montres) < len(fixes) else 0) > libre:
+        montres.pop()
+    reste = len(fixes) - len(montres)
+    pris = sum(map(petit, montres)) + (28 if reste else 0)
+    en_grand = set()
+    for k, x in enumerate(montres[:grands]):
+        mots = textwrap.wrap(x["titre"], (colonne - 124) // 20, break_long_words=False)
+        if len(mots) > 3 or max(map(len, mots), default=0) > (colonne - 124) // 20:
+            continue  # trop long pour le grand corps : entier en petit plutôt que coupé
+        if pris - petit(x) + grand(x) > libre:
+            break
+        pris += grand(x) - petit(x)
+        en_grand.add(k)
+    out = [rdv(x, k in en_grand) for k, x in enumerate(montres)]
+    if reste:
+        out.append(f'<div class="rdv petit"><span>+ {reste}</span><span>autre{"s" if reste > 1 else ""} ensuite</span></div>')
+    if long:
+        out.append(rdv(long, False))
+    return "".join(out), pris + bas
 
 
 def panneau_agenda(maintenant, a):
     out = [entete("AGENDA")]
     if "erreur" in a:
         return "".join(out) + f'<p>{esc(a["erreur"])}</p>'
-    a_venir = [x for x in a["jours"][0] if not x["passe"]][:4]
+    aujourdhui = rdv_du_jour(a, maintenant.date())
+    demain = rdv_du_jour(a, maintenant.date() + dt.timedelta(days=1))
+    a_venir = [x for x in aujourdhui if dt.datetime.fromisoformat(x["fin"]) > maintenant]
+    # 512 px de panneau, moins le titre, les deux rubriques et le pointillé ; demain garde de quoi montrer 4 lignes.
+    libre = 512 - 42 - 2 * 32 - 14
+    bas, pris = bloc_rdv(demain, max(112, libre - 28 * (len(a_venir) + 1)), grands=0) if demain else ("<p>Rien de prévu</p>", 28)
+    pris = min(pris, libre)
     out.append('<div class="s16 gras rubrique">AUJOURD\'HUI</div>')
     if a_venir:
-        out += [rdv(x, True) for x in a_venir]
+        out.append(bloc_rdv(a_venir, libre - pris)[0])
     else:
-        out.append("<p>Plus rien aujourd'hui</p>" if a["jours"][0] else "<p>Rien de prévu</p>")
-    out.append('<div class="pointille"></div><div class="s16 gras rubrique">DEMAIN</div>')
-    out += [rdv(x, False) for x in a["jours"][1][:5]] or ["<p>Rien de prévu</p>"]
+        out.append("<p>Plus rien aujourd'hui</p>" if aujourdhui else "<p>Rien de prévu</p>")
+    out.append(f'<div class="pointille"></div><div class="s16 gras rubrique">DEMAIN</div>{bas}')
     return "".join(out)
 
 
 def panneau_demain(maintenant, a):
-    out = [entete("DEMAIN")]
+    jour = journee_a_venir(maintenant)
+    out = [entete("DEMAIN" if jour > maintenant.date() else "AUJOURD'HUI")]
     if "erreur" in a:
         return "".join(out) + f'<p>{esc(a["erreur"])}</p>'
-    lendemain = maintenant + dt.timedelta(days=1)
-    out.append(f'<div class="s16 gras rubrique">{JOURS[lendemain.weekday()]} {lendemain.day} {MOIS[lendemain.month - 1]}</div>')
-    out += [rdv(x, True) for x in a["jours"][1][:6]] or ["<p>Rien de prévu</p>"]
+    out.append(f'<div class="s16 gras rubrique">{JOURS[jour.weekday()]} {jour.day} {MOIS[jour.month - 1]}</div>')
+    liste = rdv_du_jour(a, jour)
+    out.append(bloc_rdv(liste, 512 - 42 - 32)[0] if liste else "<p>Rien de prévu</p>")
     return "".join(out)
 
 
@@ -805,10 +931,13 @@ def panneau_reseaux(maintenant, r):
         return entete("ABONNÉS") + f'<p>{esc(r["erreur"])}</p>'
     out = [entete("ABONNÉS", f'<span>{signe(r["semaine"])} cette semaine</span>')]
     for x in r["reseaux"]:
+        # YouTube arrondit à la centaine : jour par jour, ses barres ne montrent que des sauts d'arrondi.
+        droite = (f'<span class="mois"><span class="v50">{signe(sum(x["gains"]))}</span> en 30 jours</span>' if x["approx"]
+                  else barres_gains(x["gains"]))
         nb = f'≈{x["nb"] / 1000:.1f} k'.replace(".", ",") if x["approx"] else nombre(x["nb"])
         out.append(f'<div class="reseau"><div class="haut"><span class="tag">{x["nom"]}</span>'
                    f'<span class="s16">{signe(x["d7"])} / 7 J</span></div>'
-                   f'<div class="bas"><span class="nb">{nb}</span>{barres_gains(x["gains"])}</div></div>')
+                   f'<div class="bas"><span class="nb">{nb}</span>{droite}</div></div>')
     return "".join(out)
 
 
@@ -821,7 +950,7 @@ def ecran_meteo(maintenant, m, age):
         f'<span class="barre"><i class="tramee" style="width:{x["p"]}%"></i></span><span>{x["p"]} %</span></div>'
         for x in m["heures"])
     ephem = (f'<span class="astres s16">{icone("soleil", 16)}{m["lever"]} › {m["coucher"]}'
-             f'{icone("lune", 16, age)}J{maintenant.timetuple().tm_yday}</span>')
+             f'{icone("lune", 16, age)}</span>')
     jours = []
     for n, x in enumerate(m["jours"]):
         d = dt.date.fromisoformat(x["date"])
@@ -846,25 +975,22 @@ def ecran_citation(maintenant, q):
             f'<div class="source">Wikiquote, citation du jour du {esc(q["jour"])}</div></section>')
 
 
-def ecran(maintenant, panneau, contenu, meteo_html=None, importants=0):
-    """Bandeau commun (date, mails importants non lus, place de l'écran dans l'ordre des boutons, heure du relevé),
-    puis soit la colonne météo et le panneau de droite, soit un écran plein (meteo_html absent)."""
+def ecran(maintenant, contenu, meteo_html=None, importants=0):
+    """Bandeau commun (date, poubelle à sortir, mails importants non lus, heure en grand), puis soit la colonne météo
+    et le panneau de droite, soit un écran plein (meteo_html absent). L'heure sert d'horloge et de contrôle : si elle
+    n'avance plus, l'écran est figé."""
     # Pastille blanche et chiffre VT323 50 (01/01/2026) : en Silkscreen blanc sur noir, le compteur était petit et le
     # « 4 » illisible.
     badge = (f'<span class="badge mails">{icone("enveloppe", 16)}<span class="n">{"99+" if importants >= 100 else importants}'
              f'</span></span>' if importants else "")
-    points = "".join(f'<i class="{"ici" if p == panneau else ""}"></i>' for p in NAVIGATION)
     quoi = POUBELLES.get(maintenant.weekday())  # la veille du ramassage, toute la journée
     rappel = f'<span class="badge rappel">{icone("poubelle", 16)}<span class="s16 gras">{quoi}</span></span>' if quoi else ""
-    # Place comptée (17 écrans aux boutons) : avec un badge, « RELEVÉ » tombe et la date s'abrège si besoin.
-    jours, mois = (JOURS_COURTS, MOIS_COURTS) if rappel and badge else (JOURS, MOIS_COURTS) if rappel else (JOURS, MOIS)
-    if badge and not rappel and len(f"{JOURS[maintenant.weekday()]} {maintenant.day} {MOIS[maintenant.month - 1]}") > 18:
-        mois = MOIS_COURTS
+    mois = MOIS_COURTS if rappel and badge else MOIS  # la place du rappel et du compteur ensemble
     corps = (f'<main class="plein">{contenu}</main>' if meteo_html is None else
              f'{meteo_html}<div class="separation"></div><main class="panneau">{contenu}</main>')
-    return (f'<div class="ecran"><header class="bandeau"><span class="s24 gras date">{jours[maintenant.weekday()]} '
-            f'{maintenant.day} {mois[maintenant.month - 1]}</span><span class="droite">{rappel}{badge}<span class="pages">{points}'
-            f'</span><span class="s16">{"" if rappel or badge else "RELEVÉ "}{maintenant:%H:%M}</span></span></header>'
+    return (f'<div class="ecran"><header class="bandeau"><span class="s24 gras date">{JOURS[maintenant.weekday()]} '
+            f'{maintenant.day} {mois[maintenant.month - 1]}</span><span class="droite">{rappel}{badge}'
+            f'<span class="horloge">{maintenant:%H:%M}</span></span></header>'
             f'<div class="trame"></div>{corps}</div>')
 
 
@@ -935,7 +1061,7 @@ def image_tramee(source, nom, boite, sortie, marge=0.0):
     """<img> d'une image tramée une seule fois (img-<nom>-<image source>.png, à côté des pages rendues)."""
     from PIL import Image
     fichier = sortie / f"img-{nom}-{Path(source).stem}.png"
-    if not fichier.exists():
+    if not fichier.exists() or fichier.stat().st_mtime < Path(source).stat().st_mtime:
         img = tramer(Image.open(source), *boite, marge=marge)
         img.save(fichier)
         garder_du_jour(sortie, f"img-{nom}-*.png", fichier.name)
@@ -1209,11 +1335,12 @@ def livre_du_jour(maintenant, sortie):
         r = notion(f"data_sources/{BIBLIOTHEQUE}/query", {"page_size": 100, "filter": filtre}, JETON_BIBLIOTHEQUE)["results"]
     p = r[graine(maintenant, "livre") % len(r)]["properties"]
     resume = propriete(p, "Résumé (trad. fr)") or propriete(p, "Résumé") or propriete(p, "Résumé auto")
-    if re.search(r"aucun détail|pas de détail|aucune information|peu d'informations", resume, re.I):
-        resume = ""  # résumé généré qui ne dit rien
+    if resume.startswith("(Généré via IA)") or len(resume) < 80 or re.search(
+            r"comme neuf|\bas new\b|hardcover|exemplaire (?:relié|broché)|dates de prises? de vue :|shipping", resume, re.I):
+        resume = ""  # généré sans avoir lu le livre (« explore des thèmes profonds ») ou état du vendeur : genre et thèmes
     res = {"titre": propriete(p, "Titre"), "auteurs": propriete(p, "Auteurs"), "editeur": propriete(p, "Éditeur"),
            "date": str(propriete(p, "Date de publication"))[:4], "pages": propriete(p, "Pages"),
-           "resume": re.sub(r"^\(Généré via IA\)\s*", "", resume), "tags": propriete(p, "Tags"), "type": propriete(p, "Type")}
+           "resume": resume, "tags": propriete(p, "Tags"), "type": propriete(p, "Type")}
     couverture = propriete(p, "Chemin de la couverture (calc.)")
     if couverture:
         photo = cache / f"livre-{tirage(maintenant)}.img"
@@ -1255,53 +1382,91 @@ def article_insolite(maintenant, sortie):
     return res
 
 
+def texte_html(t):
+    """Le texte affiché d'un morceau de page Wiktionnaire, sans les appels de note ni les demandes de complément."""
+    t = re.sub(r'<(style|script|sup)\b(?![^>]*font-size)[^>]*>.*?</\1>', "", t, flags=re.S)
+    t = html.unescape(re.sub(r"<[^>]+>", "", t))
+    t = re.sub(r"\((?:Date à préciser|Siècle à préciser)\)|\[\d+\]|référence nécessaire.*|\(résoudre le problème\)|"
+               r"Étymologie manquante ou incomplète.*", "", t, flags=re.S)
+    t = latin(re.sub(r"\s+([.,)])", r"\1", re.sub(r"\s+", " ", t)))
+    return re.sub(r"\s+, ", " ", t).strip()  # virgule restée seule après un mot grec retiré par latin()
+
+
+def fiche_wiktionnaire(page):
+    """{nature, pron, definitions, exemple, etymologie} d'un mot français, lus dans la page telle qu'elle s'affiche :
+    le site a déjà développé ses modèles (« Dérivé de… avec le suffixe… »), que le texte source ne dit pas."""
+    fr = page[page.find('id="fr"'):] if 'id="fr"' in page else ""
+    suite = fr.find("sectionlangue", 20)
+    fr = fr[:suite] if suite > 0 else fr
+    debut = fr.find("titredef")
+    if debut < 0:
+        return None
+    corps = fr[debut:]
+    nature = re.search(r">([^<]+)<", corps)
+    pron = re.search(r'class="API"[^>]*>\s*[\\\\/\[]([^<]+?)[\\\\/\]]\s*<', corps)
+    liste = corps[corps.find("<ol>") + 4:]
+    # Le premier niveau de la liste seulement : exemples et sous-sens sont des listes dans la liste.
+    definitions, exemples, niveau, morceau = [], [], 0, ""
+    for x in re.split(r"(</?(?:ol|ul|dl)\b[^>]*>)", liste):
+        if re.match(r"<(?:ol|ul|dl)\b", x):
+            niveau += 1
+        elif re.match(r"</(?:ol|ul|dl)", x):
+            niveau -= 1
+            if niveau < 0:
+                break
+        elif niveau == 0:
+            morceau += x
+        else:
+            exemples += [texte_html(e) for e in re.findall(r"<q\b[^>]*>(.*?)</q>", x, flags=re.S)]
+    definitions = [y for y in (texte_html(x) for x in morceau.split("<li>")) if len(y) > 3]
+    e = fr.find("titreetym")
+    e = re.search(r"<d[dt]>(.*?)</d[dt]>|<p>(.*?)</p>", fr[e:fr.find('<div class="mw-heading', e)], flags=re.S) if e >= 0 else None
+    etym = texte_html(e.group(1) or e.group(2)) if e else ""
+    return {"nature": texte_html(nature.group(1)) if nature else "", "pron": pron.group(1).strip() if pron else "",
+            "definitions": definitions[:2], "exemple": next((x for x in exemples if 20 <= len(x) <= 280), ""),
+            "etymologie": etym if len(etym) >= 12 and not etym.lower().startswith("voir ") else ""}
+
+
 def mot_du_jour(maintenant, sortie):
     """Le matin, le mot du jour du Wiktionnaire. Il arrive qu'il n'ait pas de page (« néphritique », 01/01/2026) : on
-    prend alors celui du même jour les années d'avant, jamais vu à l'écran, plutôt que celui de la veille, qui n'est
-    qu'un dernier recours. L'après-midi, directement un mot des années d'avant."""
+    prend alors celui du même jour les années d'avant, plutôt que celui de la veille, qui n'est qu'un dernier recours.
+    L'après-midi, directement un mot des années d'avant. mots-vus.json garde les derniers mots montrés : aucun ne
+    revient, même quand matin et après-midi se rabattent sur la même année."""
     cache = sortie / "cache"
     fiche = cache / f"mot-{tirage(maintenant)}.json"
     if fiche.exists():
         return json.loads(fiche.read_text(encoding="utf-8"))
-    api = "https://fr.wiktionary.org/w/api.php?"
+    try:
+        vus = json.loads((cache / "mots-vus.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        vus = []
+    for f in cache.glob("mot-2*.json"):  # le mot du matin, si la liste a disparu
+        vus.append(json.loads(f.read_text(encoding="utf-8")).get("mot"))
+    reserve = None  # un mot sans exemple ni étymologie (« qui est formé de harzburgite ») : seulement faute de mieux
 
-    def wikitexte(page):
-        r = json.loads(telecharger(api + urllib.parse.urlencode({"action": "parse", "page": page, "prop": "wikitext",
-                                                                 "format": "json", "redirects": 1})))
-        return (r.get("parse") or {}).get("wikitext", {}).get("*")
-    for recul in ((0, 365, 730, 1095, 1460, 1825, 1, 2, 3) if maintenant.hour < RETIRAGE else
-                  (730, 1095, 1460, 1825, 2190, 365, 1, 2, 3)):
+    def page(nom, quoi):
+        q = urllib.parse.urlencode({"action": "parse", "page": nom, "prop": quoi, "format": "json", "formatversion": 2, "redirects": 1})
+        return (json.loads(telecharger("https://fr.wiktionary.org/w/api.php?" + q, UA_WIKI)).get("parse") or {}).get(quoi) or ""
+    ans = [365 * n + n // 4 for n in range(1, 9)]
+    for recul in ([0] + ans if maintenant.hour < RETIRAGE else ans[1:] + ans[:1]) + [1, 2, 3]:
         jour = maintenant - dt.timedelta(days=recul)
-        mot = re.sub(r"<noinclude>.*", "", wikitexte(f"Modèle:Mot_du_jour/{jour:%Y/%m/%d}") or "", flags=re.S).strip()
-        t = wikitexte(mot) if mot else None
-        if t and "{{langue|fr}}" in t:
-            break
+        mot = re.sub(r"<noinclude>.*", "", page(f"Modèle:Mot_du_jour/{jour:%Y/%m/%d}", "wikitext"), flags=re.S)
+        mot = mot.split("]]")[0].strip(" [\n")  # « multipartisan]], [[multipartisane » : le masculin
+        if not mot or mot in vus:
+            continue
+        res = fiche_wiktionnaire(page(mot, "text"))
+        if res and res["definitions"]:
+            res = {"mot": mot, "jour": f"{jour:%Y-%m-%d}", **res}
+            if res["exemple"] or res["etymologie"]:
+                break
+            reserve = reserve or res
     else:
+        res = reserve
+    if not res:
         return {"erreur": "Mot du jour introuvable"}
-    fr = t[t.find("{{langue|fr}}"):]
-    fin = fr.find("\n== {{langue|", 10)
-    fr = fr[:fin] if fin > 0 else fr
-    nature = re.search(r"=== \{\{S\|([^|}]+)\|fr", fr)
-    pron = re.search(r"\{\{pron\|([^|}]+)\|fr", fr)
-
-    def propre(s):
-        s = re.sub(r"\{\{(?:lexique|term|registre|figuré|familier|vieilli|désuet|rare|péjoratif|ironique|soutenu|"
-                   r"populaire|argot|littéraire|technique|spécialement|par extension|métaphore)\|([^|}]+)[^}]*\}\}",
-                   lambda m: f"({m.group(1)[0].upper()}{m.group(1)[1:]})", s)
-        s = re.sub(r"\{\{(?:siècle|w)\|?([^}]*)\}\}", r"\1", s)
-        s = re.sub(r"\{\{[^}]*\}\}", "", s)
-        s = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", s)
-        s = re.sub(r"\[https?://\S+ ([^\]]+)\]", r"\1", s)
-        s = re.sub(r"'''?|<[^>]+>", "", s)
-        return re.sub(r"\s+", " ", s).strip()
-    definitions = [propre(x[1:]) for x in fr.splitlines() if x.startswith("# ")]
-    exemple = re.search(r"#\*\s*\{\{exemple\s*\|\s*(?:lang=fr\s*\|)?\s*([^|}]+)", fr)
-    etym = re.search(r"=== \{\{S\|étymologie\}\} ===\s*\n:\s*(.+)", fr)
-    res = {"mot": mot, "jour": f"{jour:%Y-%m-%d}", "nature": nature.group(1) if nature else "",
-           "pron": pron.group(1) if pron else "", "definitions": [x for x in definitions if x][:2],
-           "exemple": propre(exemple.group(1)) if exemple else "", "etymologie": propre(etym.group(1)) if etym else ""}
+    ecrire(cache / "mots-vus.json", json.dumps((vus + [res["mot"]])[-120:], ensure_ascii=False))
     ecrire(fiche, json.dumps(res, ensure_ascii=False))
-    garder_du_jour(cache, "mot-*.json", fiche.name)
+    garder_du_jour(cache, "mot-2*.json", fiche.name)
     return res
 
 
@@ -1384,6 +1549,7 @@ def stations(maintenant, sortie):
             depuis = maintenant - dt.timedelta(minutes=1)
         else:
             departs, source, depuis = prevus, "prévu", maintenant + dt.timedelta(seconds=30)
+        depuis += dt.timedelta(minutes=st.get("marche") or 0)  # un départ qu'on ne peut plus attraper ne sert à rien
         a, r = jours[0][i]["aller"], jours[0][i]["retour"]
         vers = jours[0][i].get("vers") or {}
         # Direction : celle du temps réel pour le tram, sinon le terminus le plus fréquent des horaires prévus.
@@ -1401,7 +1567,7 @@ def raison_stations(maintenant, a):
     for c in STATIONS_CRENEAUX:
         if maintenant.weekday() == c["jour"] and c["de"] <= f"{maintenant:%H:%M}" < c["a"]:
             return c["texte"], False
-    for x in (a.get("jours") or [[]])[0] if isinstance(a, dict) else []:
+    for x in rdv_du_jour(a, maintenant.date()) if isinstance(a, dict) and "jours" in a else []:
         if (x["heure"] in ("JOUR", "suite") or x.get("agenda") not in SORTIES
                 or re.search(PAS_UNE_SORTIE, f'{x["titre"]} {x.get("lieu", "")}', re.I)):
             continue
@@ -1426,15 +1592,15 @@ def ecran_dessin(maintenant, c, k, o, sortie):
     source = k.get("source") or {}
     ref = (f'<div class="ref">d\'après {esc(source.get("livre", "").split(" — ")[0])}'
            f'{", p. " + str(source["page"]) if source.get("page") else ""}</div>' if source else "")
-    idee = (f'<div class="idee">{entete("DESSIN DU JOUR")}<div class="concept">{esc(c["concept"])}</div>'
-            f'<div class="def">{esc(c["definition"])}</div></div>')
+    idee = (f'<div class="idee">{entete("DESSIN DU JOUR")}<div class="concept" data-tailles="50,50,42,34">{esc(c["concept"]).replace(" »", "&nbsp;»")}</div>'
+            f'<div class="def" data-tailles="22,20">{esc(c["definition"])}</div></div>')
     travail = (f'<div class="travail"><div class="entete"><span class="tag">CONSIGNE</span></div>'
-               f'<div class="consigne">{esc(k["texte"])}</div><div class="duree s16">{duree}</div>{ref}</div>')
+               f'<div class="consigne" data-tailles="{"30,27,25,23,21" if paysage else "34,30,27,25,23"}">{esc(k["texte"])}</div><div class="duree s16">{duree}</div>{ref}</div>')
     if paysage:
         return (f'<section class="dessin paysage"><div class="oeuvre">{image}<div class="credit">{credit}</div></div>'
-                f'<div class="bas">{idee}<div class="sep"></div>{travail}</div></section>')
+                f'<div class="bas" data-ajuster>{idee}<div class="sep"></div>{travail}</div></section>')
     return (f'<section class="dessin"><div class="oeuvre">{image}<div class="credit">{credit}</div></div>'
-            f'<div class="sep"></div><div class="txt">{idee}<div class="double"></div>{travail}</div></section>')
+            f'<div class="sep"></div><div class="txt" data-ajuster>{idee}<div class="double"></div>{travail}</div></section>')
 
 
 def ecran_lumiere(maintenant, s, ciel):
@@ -1508,9 +1674,11 @@ def ecran_air(maintenant, a):
     heros = (f'<div class="heros"><div class="entete"><span class="tag">QUALITÉ DE L\'AIR</span><span class="s24 gras">INDICE {indice}</span></div>'
              f'<div class="grand">{niveau}</div><div class="echelle">{echelle}</div>'
              f'<div class="phrase">{esc(conseil)}</div><div class="phrase s16 gras">CAUSE : {esc(cause)}</div></div>')
-    barres = "".join(f'<div class="col"><i style="height:{min(v or 0, 100)}px"></i><span>{a["time"][j][11:13] if n % 6 == 0 else ""}</span></div>'
+    a_venir = [a["european_aqi"][j] or 0 for j in range(i, min(i + 24, len(a["time"])))]
+    haut = next((n for n in (50, 100) if max(a_venir) <= n), max(a_venir))  # échelle : 50 les jours ordinaires, sinon barres écrasées
+    barres = "".join(f'<div class="col"><i style="height:{round(150 * (v or 0) / haut)}px"></i><span>{a["time"][j][11:13] if n % 6 == 0 else ""}</span></div>'
                      for n, (j, v) in enumerate((j, a["european_aqi"][j]) for j in range(i, min(i + 24, len(a["time"])))))
-    courbe = f'<div class="suite"><div class="s16 gras">INDICE SUR 24 H</div><div class="courbe">{barres}</div></div>'
+    courbe = f'<div class="suite"><div class="s16 gras">LES 24 HEURES À VENIR</div><div>indice de {min(a_venir)} à {max(a_venir)}</div><div class="courbe">{barres}</div></div>'
     jauges = "".join(f'<span class="s16 gras">{nom}</span><div class="barre-pleine"><i style="width:{min(sous[p], 100)}%"></i></div>'
                      f'<span class="pc">{a[p][i] or 0:.0f}</span><span class="role">{role}</span>' for p, nom, role in POLLUANTS)
     polluants = (f'<div class="nuages"><div class="s16 gras">CE QU\'IL Y A DANS L\'AIR (MICROGRAMMES PAR M3)</div>'
@@ -1628,18 +1796,62 @@ def ecran_avions(maintenant, v):
             f'<div class="haut"><div class="heros">{trajet}{chiffres}</div>{radar(liste, heros)}</div>{bas}</section>')
 
 
-def bloc_media(nom, x, maintenant):
-    """Colonne de l'écran Activité : une publication, ses vues en gros."""
+def vues_a_l_age(sortie_a, courbe, age):
+    """Vues d'une vidéo `age` jours après sa sortie, entre deux points de sa courbe par jour (None si trop récente).
+    sortie_a : heure de sortie en part de journée, car le premier jour est entamé."""
+    jour, part = divmod(age + sortie_a, 1)
+    jour = int(jour)
+    if jour >= len(courbe):
+        return None
+    if jour == 0:
+        return courbe[0] * age / (1 - sortie_a)
+    return courbe[jour - 1] + (courbe[jour] - courbe[jour - 1]) * part
+
+
+def titre_court(t):
+    """Un titre qui tient sur les deux lignes de sa colonne : entier, sinon ses premières phrases, sinon coupé avec « … »."""
+    if len(textwrap.wrap(t, 42)) <= 2:
+        return t
+    phrases = [t[:m.end()].strip() for m in re.finditer(r"[.!?…](?=\s)", t)]
+    return next((p for p in reversed(phrases) if len(p) >= 20 and len(textwrap.wrap(p, 42)) <= 2),
+                (textwrap.shorten(t, 78, placeholder="…") if " " in t[:78] else t[:78] + "…"))
+
+
+def reperes_video(x, h, maintenant):
+    """(écart, repère) de la dernière vidéo face à la médiane des précédentes au même âge."""
+    if "cumuls" not in h or "publie" not in x:
+        return "", ""
+    age = (maintenant - dt.datetime.fromisoformat(x["publie"])).total_seconds() / 86400
+    pairs = [v for v in (vues_a_l_age(a, c, age) for a, c in h["cumuls"]) if v] if age >= 0.25 else []
+    if len(pairs) < 5:
+        return "", ""
+    habitude = statistics.median(pairs)
+    ecart = round(100 * (x["vues"] / habitude - 1))
+    return ("COMME D'HABITUDE" if abs(ecart) < 5 else f"{abs(ecart)} % DE {'PLUS' if ecart > 0 else 'MOINS'} QUE D'HABITUDE",
+            f"d'habitude {nombre(int(round(habitude, -2)))} au même âge")
+
+
+def reperes_reel(x, h, maintenant):
+    """(part de l'habitude, repère) du dernier reel, face au total habituel d'un reel de plus d'une semaine."""
+    if not h.get("vues"):
+        return "", ""
+    return f"{100 * x['vues'] / h['vues']:.0f} % DU TOTAL HABITUEL", f"un reel finit vers {nombre(int(round(h['vues'], -2)))}"
+
+
+def bloc_media(nom, x, maintenant, reperes):
+    """Colonne de l'écran Activité : une publication, ses vues en gros, et ce qu'elles valent."""
     if "erreur" in x:
         return f'<div class="media"><div class="entete"><span class="tag">{nom}</span></div><p>{esc(x["erreur"])}</p></div>'
     age = (maintenant.date() - dt.date.fromisoformat(x["date"])).days
     quand = "AUJOURD'HUI" if age <= 0 else "HIER" if age == 1 else f"IL Y A {age} JOURS"
+    ecart, repere = reperes
+    compare = f'<div class="s16 gras compare">{ecart}</div><div>{repere}</div>' if ecart else ""
     return (f'<div class="media"><div class="entete"><span class="tag">{nom}</span><span class="droite s16">{quand}</span></div>'
-            f'<div class="titre">{esc(x["titre"])}</div><div class="vues">{nombre(x["vues"])}</div><div class="s16 gras">VUES</div>'
+            f'<div class="titre">{esc(titre_court(x["titre"]))}</div><div class="vues">{nombre(x["vues"])}</div><div class="s16 gras">VUES</div>{compare}'
             f'<div class="reactions">{"" if x["likes"] is None else nombre(x["likes"]) + " likes · "}{nombre(x["commentaires"])} commentaires</div></div>')
 
 
-def ecran_activite(maintenant, video, reel, ventes, inscrits):
+def ecran_activite(maintenant, video, reel, ventes, inscrits, hab_video, hab_reel):
     def cases(p, fmt):
         return "".join(f'<div class="v50">{fmt(v)}</div>' for v in p) if p else '<div class="v50">–</div>' * 3
     plur = lambda n: f'{n} VENTE{"S" if n > 1 else ""}'  # noqa: E731
@@ -1648,29 +1860,33 @@ def ecran_activite(maintenant, video, reel, ventes, inscrits):
     table = (f'<div class="chiffres"><span></span><span class="s16 gras">AUJOURD\'HUI</span><span class="s16 gras">7 JOURS</span>'
              f'<span class="s16 gras">CE MOIS</span><span class="s16 gras">VENTES</span>{euros}'
              f'<span class="s16 gras">INSCRITS</span>{cases(inscrits.get("periodes"), nombre)}</div>')
-    return (f'<section class="activite"><div class="deux">{bloc_media("YOUTUBE", video, maintenant)}<div class="sep"></div>'
-            f'{bloc_media("REEL", reel, maintenant)}</div><div class="double"></div>{table}</section>')
+    return (f'<section class="activite"><div class="deux">{bloc_media("YOUTUBE", video, maintenant, reperes_video(video, hab_video, maintenant))}<div class="sep"></div>'
+            f'{bloc_media("REEL", reel, maintenant, reperes_reel(reel, hab_reel, maintenant))}</div><div class="double"></div>{table}</section>')
 
 
 def ecran_fin(maintenant, m, a):
-    lendemain = maintenant + dt.timedelta(days=1)
+    """La journée de demain en un coup d'œil : son ciel, son premier rendez-vous en grand, tous les autres dessous."""
+    lendemain = maintenant.date() + dt.timedelta(days=1)
     date = f'<span class="s16">{JOURS[lendemain.weekday()]} {lendemain.day} {MOIS[lendemain.month - 1]}</span>'
     if "erreur" in m or "erreur" in a:
         return entete("FIN DE JOURNÉE", date) + f'<p>{esc(m.get("erreur") or a.get("erreur"))}</p>'
-    j = m["jours"][1]
+    j = next((x for x in m["jours"] if x["date"] == f"{lendemain}"), m["jours"][1])
     ciel = (f'<div class="ciel">{icone(j["icone"], 96)}<div class="temp">{j["min"]}° / {j["max"]}°</div>'
             f'<div>pluie {j["pluie"]} %</div></div>')
-    liste = a["jours"][1]
-    horaires = [x for x in liste if x["heure"] not in ("JOUR", "suite")]
-    if horaires:
-        x = horaires[0]
+    liste = rdv_du_jour(a, lendemain)
+    fixes, long = separer(liste)
+    if fixes:
+        x = fixes[0]
         lieu = f'<div class="lieu">{esc(x["lieu"])}</div>' if x["lieu"] else ""
-        autres = len(liste) - 1
-        suite = f'<div class="s16 gras">PUIS {autres} AUTRE{"S" if autres > 1 else ""}</div>' if autres else ""
+        hauts = lignes(x["titre"], 18, 4)
+        titre_pris = 46 * hauts if hauts <= 2 else 28 * lignes(x["titre"], 36, 3)
+        reste = 458 - 16 - 96 - titre_pris - 26 - 32 - (25 if x["lieu"] else 0) - (52 if POUBELLES.get(maintenant.weekday()) else 0)
+        suite, _ = bloc_rdv(fixes[1:] + [y for y in liste if y["heure"] in ("JOUR", "suite")], reste, grands=0, colonne=364)
+        suite = f'<div class="s16 gras puis">{"PUIS" if len(fixes) > 1 else "ET AUSSI"}</div><div>{suite}</div>' if suite else ""
         rendez_vous = (f'<div class="s16 gras">PREMIER RENDEZ-VOUS</div><div class="heure">{esc(x["heure"])}</div>'
-                       f'<div class="quoi">{esc(x["titre"])}</div>{lieu}{suite}')
-    elif liste:
-        rendez_vous = f'<div class="s16 gras">TOUTE LA JOURNÉE</div><div class="quoi">{esc(liste[0]["titre"])}</div>'
+                       f'<div class="quoi{" long" if hauts > 2 else ""}">{esc(x["titre"])}</div>{lieu}{suite}')
+    elif long:
+        rendez_vous = f'<div class="s16 gras">TOUTE LA JOURNÉE</div><div class="quoi">{esc(long["titre"])}</div>'
     else:
         rendez_vous = '<div class="s16 gras">PREMIER RENDEZ-VOUS</div><div class="quoi">Rien de prévu</div>'
     quoi = POUBELLES.get(maintenant.weekday())
@@ -1705,7 +1921,8 @@ def ecran_livre(maintenant, b, sortie):
     titre = b["titre"]
     taille = 75 if len(titre) <= 18 else 50 if len(titre) <= 60 else 40
     resume = (f'<div class="resume">{esc(b["resume"])}</div>' if b["resume"] else
-              f'<div class="theme">{esc(b.get("type") or "")}</div><div class="s16 gras">{esc((b.get("tags") or "").upper())}</div>')
+              f'<div class="s16 gras">{esc((b.get("type") or "Thèmes").upper())}</div>'
+              + "".join(f'<div class="theme">{esc(x.strip())}</div>' for x in (b.get("tags") or "").split(",") if x.strip()))
     return (f'<section class="livre"><div class="couv">{image}</div><div class="sep"></div><div class="txt">'
             f'{entete("À LIRE", "<span class=s16>DANS TA BIBLIOTHÈQUE</span>")}'
             f'<div class="titre" style="font-size:{taille}px">{esc(titre)}</div>'
@@ -1720,17 +1937,17 @@ def ecran_mot(maintenant, m):
     n = len(m["mot"])
     taille = 150 if n <= 9 else 100 if n <= 14 else 75
     defs = "".join(f'<li>{esc(x)}</li>' for x in m["definitions"])
-    exemple = f'<div class="exemple">« {esc(m["exemple"])} »</div>' if m["exemple"] and len(m["exemple"]) <= 280 else ""
+    exemple = f'<div class="exemple" data-tailles="26,24,22" data-facultatif="2">« {esc(m["exemple"])} »</div>' if m["exemple"] and len(m["exemple"]) <= 280 else ""
     etym = m.get("etymologie", "")
-    etym = (f'<div class="etym"><span class="s16 gras">ÉTYMOLOGIE</span> {esc(etym[:180])}{"…" if len(etym) > 180 else ""}</div>'
+    etym = (f'<div class="etym" data-facultatif="1"><span class="s16 gras">ÉTYMOLOGIE</span> {esc(etym[:180])}{"…" if len(etym) > 180 else ""}</div>'
             if etym else "")
     jour = dt.date.fromisoformat(m["jour"])
     pron = f'<span class="api">/{esc(m["pron"])}/</span>' if m["pron"] else ""
-    return (f'<section class="mot">{entete("MOT DU JOUR", "<span class=s16>WIKTIONNAIRE</span>")}'
+    return (f'<section class="mot" data-ajuster>{entete("MOT DU JOUR", "<span class=s16>WIKTIONNAIRE</span>")}'
             f'<div class="le-mot" style="font-size:{taille}px">{esc(m["mot"])}</div>'
             f'<div class="pron">{pron}<span class="s16 gras">{esc(m["nature"].upper())}</span></div>'
-            f'<ol>{defs}</ol>{exemple}{etym}'
-            f'<div class="source s16">MOT DU JOUR DU {jour.day} {MOIS[jour.month - 1]}{f" {jour.year}" if jour.year != maintenant.year else ""} · WIKTIONNAIRE, CC BY-SA</div></section>')
+            f'<ol data-tailles="38,34,30,27">{defs}</ol>{exemple}{etym}'
+            f'<div class="source s16">MOT DU {jour.day} {MOIS[jour.month - 1]}{f" {jour.year}" if jour.year != maintenant.year else ""} · WIKTIONNAIRE, CC BY-SA</div></section>')
 
 
 def ecran_stations(maintenant, liste, raison):
@@ -1746,12 +1963,18 @@ def ecran_stations(maintenant, liste, raison):
             lignes.append(f'<div class="depart{" premier" if i == 0 else ""}"><span class="dans">{quand}</span>'
                           f'<span class="heure">{x:%H:%M}</span></div>')
         dernier_passe = st["dernier"] and maintenant > st["dernier"]
+        # Une colonne sans temps de marche garde la ligne vide si une autre en a un : les départs restent alignés.
+        marche, partir = st.get("marche"), '<div class="partir"></div>' if any(x.get("marche") for x in liste) else ""
+        if marche and st["departs"]:
+            reste = round((st["departs"][0] - maintenant).total_seconds() / 60) - marche
+            quand = "MAINTENANT" if reste <= 0 else f"DANS {reste} MIN" if reste < 60 else f"À {st['departs'][0] - dt.timedelta(minutes=marche):%H:%M}"
+            partir = f'<div class="partir s16 gras">PARS {quand}</div>'
         colonnes.append(
             f'<div class="station"><div class="entete"><span class="tag">{esc(st["mode"])}</span>'
             f'<span class="s16">{"EN DIRECT" if st["source"] == "direct" else "PRÉVU"}</span></div>'
-            f'<div class="nom">{esc(st["nom"].upper())}</div>'
-            f'<div class="vers"><span class="fleche">›</span>{esc(st["direction"])}</div>'
-            f'<div class="departs">{"".join(lignes) or "<div class=vide>plus de passage</div>"}</div>'
+            f'<div class="nom{" long" if len(st["nom"]) > 14 else ""}">{esc(st["nom"].upper())}</div>'
+            f'<div class="vers"><span class="fleche">›</span><span class="coupe">{esc(st["direction"])}</span></div>'
+            f'{partir}<div class="departs">{"".join(lignes) or "<div class=vide>plus de passage</div>"}</div>'
             f'<div class="jour"><div class="s16 gras">{"VERS " + esc(st["vers"].upper()) if st.get("vers") else "ALLER"}</div>'
             f'<div class="duo"><span><i>1ER</i>{hm(st["premier"])}</span>'
             f'<span{" class=passe" if dernier_passe else ""}><i>DERNIER</i>{hm(st["dernier"])}</span></div>'
@@ -1759,9 +1982,21 @@ def ecran_stations(maintenant, liste, raison):
             f'<div class="duo"><span><i>1ER</i>{hm(st["premier_retour"])}</span><span><i>DERNIER</i>{hm(st["dernier_retour"])}</span></div>'
             f'</div></div>')
     vers = next((st["vers"].upper() for st in liste if st.get("vers")), "")
-    droite = f'<span class="s16">{esc(raison)[:34] if raison else "DIRECTION " + esc(vers) if vers else ""}</span>'
+    droite = f'<span class="s16">{esc(textwrap.shorten(raison, 34, placeholder="…")) if raison else "DIRECTION " + esc(vers) if vers else ""}</span>'
     return (f'<section class="stations">{entete("MES STATIONS", droite)}<div class="colonnes">{"".join(colonnes)}</div>'
             f'<div class="pied s16">TRAM : TEMPS RÉEL ILÉVIA · MÉTRO : HORAIRES PRÉVUS</div></section>')
+
+
+# Ce qui déborde rétrécit au lieu d'être coupé : dans un bloc `data-ajuster`, chaque texte `data-tailles` descend d'un
+# cran, tous ensemble, jusqu'à tenir ; en dernier recours, les `data-facultatif` sortent (2 avant 1). Rend ce qui
+# dépasse encore, pour le journal.
+AJUSTER = """() => [...document.querySelectorAll('[data-ajuster]')].map(b => {
+  const deborde = () => b.scrollHeight > b.clientHeight + 3 || b.matches('.bas') && [...b.children].some(x => x.scrollHeight > x.clientHeight + 1 && x.clientHeight > 0);
+  const textes = [...b.querySelectorAll('[data-tailles]')].map(x => [x, x.dataset.tailles.split(',')]);
+  for (let n = 0; n < 6 && deborde(); n++) textes.forEach(([x, t]) => { x.style.fontSize = t[Math.min(n, t.length - 1)] + 'px'; });
+  for (const n of [2, 1]) if (deborde()) b.querySelectorAll(`[data-facultatif="${n}"]`).forEach(x => x.remove());
+  return deborde() ? b.className : '';
+}).filter(Boolean)"""
 
 
 # ── rendu ────────────────────────────────────────────────────────────────────────────────────────
@@ -1778,6 +2013,8 @@ def rendre(pages, largeur, hauteur, rotation, sortie, hors_ligne_html):
         fichier.write_text(page_html, encoding="utf-8")
         page.goto(fichier.as_uri())
         page.evaluate("document.fonts.ready.then(() => true)")
+        for bloc in page.evaluate(AJUSTER):
+            print(f"⚠️ écran {nom} : « {bloc} » déborde encore", file=sys.stderr)
         brut = sortie / f"brut-{nom}.png"
         page.screenshot(path=str(brut))
         img = Image.open(brut).convert("L").point(lambda v: round(v / 17) * 17)  # 16 gris de l'e-ink
@@ -1854,7 +2091,7 @@ def main():
     # abonnés 3 h (la table n8n ne bouge qu'une fois par jour).
     ttl = (lambda s: 0) if args.sans_cache else (lambda s: s)
     sources = {
-        "agenda": lambda: en_cache(args.sortie, "agenda", ttl(300), agenda, maintenant, args.sortie),
+        "agenda": lambda: en_cache(args.sortie, "agenda-3j", ttl(300), agenda, maintenant, args.sortie),
         "courrier": lambda: en_cache(args.sortie, "courrier-importants", ttl(120), courrier, maintenant),
         "reseaux": lambda: en_cache(args.sortie, "reseaux", ttl(10800), reseaux, maintenant),
         "air": lambda: en_cache(args.sortie, "air", ttl(3600), air, maintenant),
@@ -1863,6 +2100,8 @@ def main():
         "avions": lambda: en_cache(args.sortie, "avions", ttl(180 if maintenant.hour >= 7 else 3600), avions, maintenant, args.sortie),
         "video": lambda: en_cache(args.sortie, "video", ttl(1800), derniere_video, maintenant),
         "reel": lambda: en_cache(args.sortie, "reel", ttl(1800), dernier_reel, maintenant),
+        "habitude_video": lambda: en_cache(args.sortie, "habitude-video", ttl(86400), habitude_video, maintenant),
+        "habitude_reel": lambda: en_cache(args.sortie, "habitude-reel", ttl(86400), habitude_reel, maintenant),
         "ventes": lambda: en_cache(args.sortie, "ventes", ttl(600), ventes_recentes, maintenant),
         "inscrits": lambda: en_cache(args.sortie, "inscrits", ttl(1800), inscrits_recents, maintenant),
         "insolite": lambda: en_cache(args.sortie, "insolite", ttl(600), article_insolite, maintenant, args.sortie),
@@ -1885,6 +2124,8 @@ def main():
     if "erreur" not in c and "importants" not in c:  # cache d'un ancien format
         c = {"erreur": "Courrier : relève en cours"}
     soleil_du_jour = course_du_soleil(maintenant)
+    if "erreur" not in m:  # les mêmes heures que l'écran Lumière (Open-Meteo arrondit à la minute d'à côté)
+        m = {**m, **{k: f"{soleil_du_jour[k]:%H:%M}" for k in ("lever", "coucher") if soleil_du_jour[k]}}
     raison, imminent = raison_stations(maintenant, sources["agenda"]())
     sauf = (("courrier",) if c.get("importants") == 0 else ()) + (() if raison else ("stations",)) + \
         (() if heure_photo(maintenant, soleil_du_jour) else ("lumiere",)) + \
@@ -1895,7 +2136,7 @@ def main():
     fabriques = {
         "meteo": lambda: ecran_meteo(maintenant, m, age),
         "air": lambda: ecran_air(maintenant, sources["air"]()),
-        "activite": lambda: ecran_activite(maintenant, *(sources[x]() for x in ("video", "reel", "ventes", "inscrits"))),
+        "activite": lambda: ecran_activite(maintenant, *(sources[x]() for x in ("video", "reel", "ventes", "inscrits", "habitude_video", "habitude_reel"))),
         "insolite": lambda: ecran_insolite(maintenant, sources["insolite"](), args.sortie),
         "avions": lambda: ecran_avions(maintenant, sources["avions"]()),
         "verre": lambda: ecran_verre(maintenant, sources["verre"]()),
@@ -1925,7 +2166,7 @@ def main():
             print(f"⚠️ écran {nom} : {type(e).__name__} {str(e)[:120]}", file=sys.stderr)
             return entete(nom.upper()) + "<p>Écran indisponible, nouvel essai à la minute suivante.</p>"
 
-    pages = {nom: page.replace("{{CONTENU}}", ecran(maintenant, nom, contenu(nom), None if nom in PLEIN else meteo_html,
+    pages = {nom: page.replace("{{CONTENU}}", ecran(maintenant, contenu(nom), None if nom in PLEIN else meteo_html,
                                                      c.get("importants", 0)))
              for nom in noms}
     hors_ligne = page.replace("{{CONTENU}}", f'<div class="ecran"><div class="hors-ligne"><span class="s24 gras">HORS LIGNE'

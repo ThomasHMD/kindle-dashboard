@@ -29,23 +29,23 @@ Les écrans arrivent dans `demo/` : `apercu-<écran>.png` (paysage, pour l'œil)
 | Écran | Ce qu'il montre | Source | Il faut |
 |---|---|---|---|
 | Météo | maintenant, ressenti, vent, pluie, la journée de 2 h en 2 h, 7 jours, lever et coucher, phase de la lune | [Open-Meteo](https://open-meteo.com/) | rien |
-| Qualité de l'air | indice européen et son niveau, conseil, polluant en cause, indice sur 24 h, particules, dioxyde d'azote et ozone expliqués à l'écran, meilleure heure pour aérer, pollens en saison | [Open-Meteo](https://open-meteo.com/en/docs/air-quality-api) | rien |
-| Agenda | rendez-vous d'aujourd'hui et de demain, passés retirés | Google Agenda, lecture seule | un client OAuth, `autoriser.py` |
+| Qualité de l'air | indice européen et son niveau, conseil, polluant en cause, indice des 24 heures à venir, particules, dioxyde d'azote et ozone expliqués à l'écran, meilleure heure pour aérer, pollens en saison | [Open-Meteo](https://open-meteo.com/en/docs/air-quality-api) | rien |
+| Agenda | tous les rendez-vous d'aujourd'hui et de demain, passés retirés, les prochains en grand ; s'il en reste, une ligne dit combien | Google Agenda, lecture seule | un client OAuth, `autoriser.py` |
 | Courrier | mails non lus que Gmail marque « Important », écran sauté s'il n'y en a pas | Gmail, lecture seule | idem |
-| Abonnés | abonnés par réseau, gain par jour sur 30 jours | une table [n8n](https://n8n.io/) remplie chaque jour par un workflow | `N8N_API_KEY`, facultatif |
-| Mon activité | dernière vidéo YouTube longue et dernier reel avec leurs vues ; ventes et nouveaux inscrits du jour, sur 7 jours et du mois | YouTube, API Instagram, une base Notion, Brevo | les clés de chaque source, facultatif, voir `activite` |
-| Mes stations | 3 prochains départs, direction, premier et dernier départ du jour, premier et dernier retour | ilévia (Lille) : temps réel et GTFS | rien |
+| Abonnés | abonnés par réseau, gain par jour sur 30 jours (total sur 30 jours pour YouTube, dont l'API arrondit) | une table [n8n](https://n8n.io/) remplie chaque jour par un workflow | `N8N_API_KEY`, facultatif |
+| Mon activité | dernière vidéo YouTube longue et dernier reel avec leurs vues, comparées à l'habitude (la vidéo au même âge) ; ventes et nouveaux inscrits du jour, sur 7 jours et du mois | YouTube, API Instagram, une base Notion, Brevo | les clés de chaque source, facultatif, voir `activite` |
+| Mes stations | 3 prochains départs que je peux encore attraper à pied et l'heure de partir, direction, premier et dernier départ du jour, premier et dernier retour | ilévia (Lille) : temps réel et GTFS | rien |
 | Lumière du jour | prochain moment photo (ce matin, ce soir ou demain matin) et son verdict (net, prometteur, moyen, bouché, pluie), heures bleue et dorée, boussole de la course du soleil, part du ciel couvert par étage de nuages pendant l'heure dorée, chaque étage expliqué à l'écran | calcul local (formules NOAA) et Open-Meteo | rien |
 | Dessin du jour | un concept, une consigne de 10 à 30 min, un dessin ancien du domaine public | [`consignes-dessin.json`](consignes-dessin.json), [Cleveland Museum of Art](https://openaccess-api.clevelandart.org/) (CC0) | rien (Notion, facultatif) |
-| Livre à lire | un livre de ma bibliothèque que je n'ai pas encore lu, couverture tramée | une base Notion | `NOTION_TOKEN`, facultatif |
+| Livre à lire | un livre de ma bibliothèque que je n'ai pas encore lu, couverture tramée, résumé ou thèmes | une base Notion | `NOTION_TOKEN`, facultatif |
 | Mot du jour | mot, prononciation, définitions, exemple, étymologie | [Wiktionnaire](https://fr.wiktionary.org/) | rien |
 | Citation | le matin la citation du jour de Wikiquote si elle existe, sinon une de la banque | [`citations.json`](citations.json) | rien |
 | Avions | les avions qui passent autour de chez moi : d'où ils viennent, où ils vont, compagnie, altitude, vitesse, radar vu du dessus, 4 vols suivants ; un trajet incohérent avec la position est écarté | [adsb.lol](https://www.adsb.lol/), [adsbdb](https://www.adsbdb.com/) | rien |
 | Article insolite | un article de la page « Articles insolites » de Wikipédia, sa ligne de présentation, son résumé et son image | [`insolites.json`](insolites.json), API Wikipédia | rien |
-| Fin de journée | à partir de 17 h : météo de demain, premier rendez-vous, poubelles à sortir | Open-Meteo, Google Agenda | idem Agenda |
-| Demain | la nuit, les rendez-vous du lendemain | Google Agenda | idem Agenda |
+| Fin de journée | à partir de 17 h : météo de demain, premier rendez-vous en grand et les autres dessous, poubelles à sortir | Open-Meteo, Google Agenda | idem Agenda |
+| Demain | la nuit, les rendez-vous de la journée qui vient | Google Agenda | idem Agenda |
 
-Le bandeau du haut porte la date, une case par écran (pleine pour celui affiché), le nombre de mails importants, et la veille du ramassage un rappel des poubelles. Un écran sans réglage (pas de station, pas de base Notion) sort de la rotation et des boutons. Une source en panne affiche un message dans son bloc : l'écran sort toujours.
+Le bandeau du haut porte la date, l'heure en grand, le nombre de mails importants, et la veille du ramassage un rappel des poubelles. Un texte trop long rétrécit pour tenir au lieu d'être coupé. Un écran sans réglage (pas de station, pas de base Notion) sort de la rotation et des boutons. Une source en panne affiche un message dans son bloc : l'écran sort toujours.
 
 ## Côté Mac
 
@@ -123,8 +123,8 @@ Je l'ai sur mon bureau toute la journée : pour ne pas revoir les mêmes l'aprè
 | `poubelles` | `{jour: texte}` du rappel dans le bandeau, la veille au soir (0 = rappel le lundi) |
 | `notion` | `concepts` et `bibliotheque` : identifiants de data sources Notion ; `jeton_bibliotheque` : nom de la variable du jeton |
 | `abonnes` | adresse de la table n8n (`/api/v1/data-tables/<id>/rows`) |
-| `activite` | écran Mon activité : `chaine` (identifiant de chaîne YouTube, `UC…`), `instagram` (identifiant du compte professionnel), `ventes` (data source Notion avec `Date`, `Prix final`, `Remboursement`), `listes` (identifiants de listes Brevo). Chaque bloc vide affiche un tiret ; tout vide, l'écran sort du cycle |
-| `stations` | une entrée par colonne : `nom`, `mode` (étiquette), `parent` (stop_id de la station dans le GTFS), `ligne` (route_id), `sens` (direction_id), `direct` ([nom_station, sens_ligne] du temps réel, tram seulement), `vers` (où va ce sens, en clair) |
+| `activite` | écran Mon activité : `chaine` (identifiant de chaîne YouTube, `UC…`), `instagram` (identifiant du compte professionnel), `ventes` (data source Notion avec `Date`, `Prix final`, `Remboursement`), `listes` (identifiants de listes Brevo), `youtube_oauth` (facultatif, pour comparer une vidéo aux précédentes au même âge par YouTube Analytics : `client_id`, et les noms des variables du `.env` qui portent le secret du client, `secret`, et le jeton de renouvellement, `jeton`). Chaque bloc vide affiche un tiret ; tout vide, l'écran sort du cycle |
+| `stations` | une entrée par colonne : `nom`, `mode` (étiquette), `parent` (stop_id de la station dans le GTFS), `ligne` (route_id), `sens` (direction_id), `direct` ([nom_station, sens_ligne] du temps réel, tram seulement), `vers` (où va ce sens, en clair), `marche` (facultatif, minutes à pied : les départs qu'on ne peut plus attraper sont sautés, et l'écran dit quand partir) |
 | `stations_creneaux` | créneaux fixes de l'écran Stations : `jour` (0 = lundi), `de`, `a`, `texte` |
 | `ecrans_retires` | écrans à ne jamais afficher |
 | `google_client` | noms des deux variables du client OAuth, si ce ne sont pas `GOOGLE_CLIENT_ID` et `GOOGLE_CLIENT_SECRET` |
